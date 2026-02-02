@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PDF Vector Search</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Segoe UI', sans-serif; background: #f5f5f5; color: #333; }
+        .container { max-width: 800px; margin: 0 auto; padding: 40px 20px; }
+        h1 { text-align: center; margin-bottom: 32px; font-size: 28px; }
+
+        .card {
+            background: #fff;
+            border-radius: 12px;
+            padding: 28px;
+            margin-bottom: 24px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+        }
+        .card h2 { margin-bottom: 16px; font-size: 18px; color: #555; }
+
+        /* Upload */
+        .upload-area {
+            border: 2px dashed #ccc;
+            border-radius: 8px;
+            padding: 40px;
+            text-align: center;
+            cursor: pointer;
+            transition: border-color 0.2s;
+        }
+        .upload-area:hover, .upload-area.dragover { border-color: #4a90d9; background: #f0f7ff; }
+        .upload-area p { color: #888; margin-bottom: 12px; }
+        .upload-area input[type="file"] { display: none; }
+        .btn {
+            display: inline-block;
+            padding: 10px 24px;
+            background: #4a90d9;
+            color: #fff;
+            border: none;
+            border-radius: 6px;
+            font-size: 14px;
+            cursor: pointer;
+        }
+        .btn:hover { background: #3a7bc8; }
+        .btn:disabled { background: #aaa; cursor: not-allowed; }
+
+        /* Search */
+        .search-box { display: flex; gap: 8px; }
+        .search-box input {
+            flex: 1;
+            padding: 10px 14px;
+            border: 1px solid #ddd;
+            border-radius: 6px;
+            font-size: 15px;
+        }
+
+        /* Results */
+        .result-item {
+            background: #fafafa;
+            border: 1px solid #eee;
+            border-radius: 8px;
+            padding: 16px;
+            margin-top: 12px;
+        }
+        .result-meta {
+            font-size: 12px;
+            color: #888;
+            margin-bottom: 8px;
+        }
+        .result-meta span { margin-right: 12px; }
+        .result-content { font-size: 14px; line-height: 1.6; white-space: pre-wrap; }
+        .score-badge {
+            display: inline-block;
+            background: #e8f5e9;
+            color: #2e7d32;
+            padding: 2px 8px;
+            border-radius: 4px;
+            font-weight: 600;
+        }
+
+        /* Status */
+        .status {
+            margin-top: 12px;
+            padding: 10px 14px;
+            border-radius: 6px;
+            font-size: 14px;
+            display: none;
+        }
+        .status.success { display: block; background: #e8f5e9; color: #2e7d32; }
+        .status.error { display: block; background: #fce4ec; color: #c62828; }
+        .status.loading { display: block; background: #e3f2fd; color: #1565c0; }
+
+        .empty { text-align: center; color: #aaa; padding: 20px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>PDF Vector Search</h1>
+
+        <!-- Upload Section -->
+        <div class="card">
+            <h2>PDF 업로드</h2>
+            <div class="upload-area" id="dropZone">
+                <p>PDF 파일을 여기에 드래그하거나 클릭하여 선택하세요</p>
+                <button class="btn" id="selectBtn">파일 선택</button>
+                <input type="file" id="fileInput" accept=".pdf">
+            </div>
+            <div class="status" id="uploadStatus"></div>
+        </div>
+
+        <!-- Search Section -->
+        <div class="card">
+            <h2>문서 검색</h2>
+            <div class="search-box">
+                <input type="text" id="searchInput" placeholder="검색어를 입력하세요...">
+                <button class="btn" id="searchBtn">검색</button>
+            </div>
+            <div id="results"></div>
+        </div>
+    </div>
+
+    <script>
+        const dropZone = document.getElementById('dropZone');
+        const fileInput = document.getElementById('fileInput');
+        const selectBtn = document.getElementById('selectBtn');
+        const uploadStatus = document.getElementById('uploadStatus');
+        const searchInput = document.getElementById('searchInput');
+        const searchBtn = document.getElementById('searchBtn');
+        const resultsDiv = document.getElementById('results');
+
+        // --- Upload ---
+        selectBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            fileInput.click();
+        });
+        dropZone.addEventListener('click', () => fileInput.click());
+
+        dropZone.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            dropZone.classList.add('dragover');
+        });
+        dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
+        dropZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            dropZone.classList.remove('dragover');
+            const file = e.dataTransfer.files[0];
+            if (file) uploadFile(file);
+        });
+
+        fileInput.addEventListener('change', () => {
+            if (fileInput.files[0]) uploadFile(fileInput.files[0]);
+        });
+
+        async function uploadFile(file) {
+            if (!file.name.toLowerCase().endsWith('.pdf')) {
+                showStatus(uploadStatus, 'error', 'PDF 파일만 업로드할 수 있습니다.');
+                return;
+            }
+
+            showStatus(uploadStatus, 'loading', `"${file.name}" 업로드 및 처리 중...`);
+            const formData = new FormData();
+            formData.append('file', file);
+
+            try {
+                const res = await fetch('/api/upload', { method: 'POST', body: formData });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.detail || '업로드 실패');
+                showStatus(uploadStatus, 'success',
+                    `"${data.filename}" 업로드 완료 (${data.page_count}페이지, ${data.chunk_count}개 청크)`);
+            } catch (err) {
+                showStatus(uploadStatus, 'error', err.message);
+            }
+            fileInput.value = '';
+        }
+
+        // --- Search ---
+        searchBtn.addEventListener('click', doSearch);
+        searchInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') doSearch();
+        });
+
+        async function doSearch() {
+            const query = searchInput.value.trim();
+            if (!query) return;
+
+            resultsDiv.innerHTML = '<div class="empty">검색 중...</div>';
+            try {
+                const res = await fetch(`/api/search?q=${encodeURIComponent(query)}`);
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.detail || '검색 실패');
+                renderResults(data.results);
+            } catch (err) {
+                resultsDiv.innerHTML = `<div class="status error" style="display:block">${err.message}</div>`;
+            }
+        }
+
+        function renderResults(results) {
+            if (!results.length) {
+                resultsDiv.innerHTML = '<div class="empty">검색 결과가 없습니다.</div>';
+                return;
+            }
+            resultsDiv.innerHTML = results.map(r => `
+                <div class="result-item">
+                    <div class="result-meta">
+                        <span><strong>${r.filename}</strong></span>
+                        <span>p.${r.page_number}</span>
+                        <span class="score-badge">${(r.score * 100).toFixed(1)}%</span>
+                    </div>
+                    <div class="result-content">${escapeHtml(r.content)}</div>
+                </div>
+            `).join('');
+        }
+
+        function escapeHtml(text) {
+            const d = document.createElement('div');
+            d.textContent = text;
+            return d.innerHTML;
+        }
+
+        function showStatus(el, type, msg) {
+            el.className = `status ${type}`;
+            el.textContent = msg;
+        }
+    </script>
+</body>
+</html>
